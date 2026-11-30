@@ -42,7 +42,7 @@
   #botStatus i { width:14px; height:14px; border-radius:50%; background:var(--blue); border:2px solid var(--ink); display:inline-block; flex:none; }
   #crosshair { position:absolute; left:50%; top:50%; width:10px; height:10px; margin:-5px 0 0 -5px; border-radius:50%; background:#fff; border:2px solid var(--ink); transition:transform .12s, background .12s; }
   #crosshair.on { transform:scale(1.7); background:var(--yellow); }
-  #prompt { position:absolute; left:50%; top:calc(50% + 26px); transform:translateX(-50%); font-size:16px; white-space:nowrap; display:none; }
+  #prompt { position:absolute; left:calc(50% + 90px); top:calc(50% + 44px); font-size:16px; white-space:nowrap; display:none; opacity:.85; }
   #bars { position:absolute; left:14px; bottom:14px; display:flex; flex-direction:column; gap:8px; width:260px; }
   .bar { position:relative; height:26px; background:#fff; border:3px solid var(--ink); border-radius:13px; overflow:hidden; box-shadow:0 3px 0 var(--ink); }
   .bar .fill { position:absolute; inset:0; transform-origin:left; transition:transform .15s; }
@@ -349,6 +349,13 @@ function canvasTex(w, h, draw) {
   draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
+// draws centered text shrunk (if needed) so it always fits into maxW
+function fitText(g, text, x, y, maxW, size, weight = 'bold') {
+  g.font = `${weight} ${size}px Fredoka, sans-serif`;
+  const tw = g.measureText(text).width;
+  if (tw > maxW) g.font = `${weight} ${Math.max(8, Math.floor(size * maxW / tw))}px Fredoka, sans-serif`;
+  g.fillText(text, x, y);
+}
 function decal(tex, x, z, w, h, rot = 0, y = 0.02) {
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
   m.rotation.x = -Math.PI / 2; m.rotation.z = rot; m.position.set(x, y, z); scene.add(m); return m;
@@ -359,6 +366,7 @@ function wallPlane(tex, x, y, z, w, h, ry) {
 }
 
 // ---------- Physics ----------
+const PHYS_DT = 1 / 120, PHYS_SUB = 6; // fixed step 120 Hz (up to 6 substeps per 0.05 s frame): less penetration per step
 const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -20, 0) });
 world.broadphase = new CANNON.SAPBroadphase(world);
 world.solver.iterations = 10;
@@ -369,7 +377,16 @@ world.addContactMaterial(new CANNON.ContactMaterial(charMat, charMat, { friction
 world.addContactMaterial(new CANNON.ContactMaterial(objMat, objMat, { friction: 0.45, restitution: 0.12 }));
 
 const camBlockers = [];
-function staticBox(x, y, z, w, h, d, color, { collider = true, visual = true, outline = false, mat = null, camBlock = collider } = {}) {
+// debug helpers: collider wireframes are shown with the F3 panel; add ?colliders to the URL to log every collider
+const LOG_COLLIDERS = new URLSearchParams(location.search).has('colliders');
+const colliderWires = [];
+let staticColliders = 0;
+function addColliderWire(parent, x, y, z, w, h, d) {
+  const wf = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)), new THREE.LineBasicMaterial({ color: 0x00ff66, depthTest: false }));
+  wf.position.set(x, y, z); wf.visible = false; wf.renderOrder = 999; parent.add(wf); colliderWires.push(wf);
+}
+// minThick: horizontal size of the collider is never below this (thin walls/fences are easy to push through)
+function staticBox(x, y, z, w, h, d, color, { collider = true, visual = true, outline = false, mat = null, camBlock = collider, minThick = 0 } = {}) {
   let m = null;
   if (visual) {
     m = mesh(new THREE.BoxGeometry(w, h, d), mat || toon(color), { outline });
@@ -377,8 +394,11 @@ function staticBox(x, y, z, w, h, d, color, { collider = true, visual = true, ou
     if (camBlock) camBlockers.push(m);
   }
   if (collider) {
-    const b = new CANNON.Body({ mass: 0, material: objMat, shape: new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)) });
+    const cw = Math.max(w, minThick), cd = Math.max(d, minThick);
+    const b = new CANNON.Body({ mass: 0, material: objMat, shape: new CANNON.Box(new CANNON.Vec3(cw / 2, h / 2, cd / 2)) });
     b.position.set(x, y, z); world.addBody(b);
+    staticColliders++; addColliderWire(scene, x, y, z, cw, h, cd);
+    if (LOG_COLLIDERS) console.log('Collider added at', x, y, z, 'size', cw, h, cd);
   }
   return m;
 }
@@ -457,17 +477,17 @@ floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.01, -7); floor.receiveS
 
 const WALL_H = 4, T = 0.4, WALL = 0xf4e4c8, TRIM = 0xe0a96d;
 const wallMat = toon(WALL);
-const wallX = (cx, cz, len, opt = {}) => staticBox(cx, WALL_H / 2, cz, len, WALL_H, T, WALL, { mat: wallMat, camBlock: true, ...opt });
-const wallZ = (cx, cz, len, opt = {}) => staticBox(cx, WALL_H / 2, cz, T, WALL_H, len, WALL, { mat: wallMat, camBlock: true, ...opt });
+const wallX = (cx, cz, len, opt = {}) => staticBox(cx, WALL_H / 2, cz, len, WALL_H, T, WALL, { mat: wallMat, camBlock: true, minThick: 0.8, ...opt });
+const wallZ = (cx, cz, len, opt = {}) => staticBox(cx, WALL_H / 2, cz, T, WALL_H, len, WALL, { mat: wallMat, camBlock: true, minThick: 0.8, ...opt });
 wallX(-9, -20, 10);
-wallX(-2, -20, 4, { collider: false });
+wallX(-2, -20, 4); // was collider-less: you could walk through this piece of the back wall
 wallX(7, -20, 14);
 wallZ(-14, -7, 26.4);
 wallZ(14, -7, 26.4);
 wallX(-8, 6, 12); wallX(8, 6, 12);
-staticBox(0, 3.5, 6, 4, 1, T, WALL, { mat: wallMat });
+staticBox(0, 3.5, 6, 4, 1, T, WALL, { mat: wallMat, minThick: 0.8 });
 wallX(-5.5, -7, 17); wallX(10.5, -7, 7);
-staticBox(5, 3.5, -7, 4, 1, T, WALL, { mat: wallMat });
+staticBox(5, 3.5, -7, 4, 1, T, WALL, { mat: wallMat, minThick: 0.8 });
 const trimMat = toon(TRIM);
 [[0, -20, 28.4, T + 0.1], [0, 6, 28.4, T + 0.1], [0, -7, 28.4, T + 0.1]].forEach(([x, z, w, d]) => staticBox(x, WALL_H + 0.1, z, w, 0.2, d, TRIM, { collider: false, mat: trimMat }));
 [-14, 14].forEach(x => staticBox(x, WALL_H + 0.1, -7, T + 0.1, 0.2, 26.4, TRIM, { collider: false, mat: trimMat }));
@@ -476,10 +496,18 @@ const baseMat = toon(0xb98a5a);
 [[0, 5.75, 27.4, 0.1], [0, -19.75, 27.4, 0.1]].forEach(([x, z, w, d]) => staticBox(x, 0.12, z, w, 0.24, d, 0, { collider: false, mat: baseMat }));
 [-13.75, 13.75].forEach(x => staticBox(x, 0.12, -7, 0.1, 0.24, 25.4, 0, { collider: false, mat: baseMat }));
 
+// roof: the ceiling faces down (seen from inside only, invisible from above, so it never hides the view from a high camera);
+// the outer roof faces up and is hidden while the player/camera is over the warehouse
+const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(28.4, 26.4), toon(0xe8dcc4));
+ceiling.rotation.x = Math.PI / 2; ceiling.position.set(0, WALL_H + 0.02, -7); scene.add(ceiling);
+const roofTop = new THREE.Mesh(new THREE.PlaneGeometry(28.8, 26.8), toon(0xb55a4a));
+roofTop.rotation.x = -Math.PI / 2; roofTop.position.set(0, WALL_H + 0.22, -7); roofTop.receiveShadow = true; scene.add(roofTop);
+const overWarehouse = (x, z) => Math.abs(x) < 14.4 && z > -20.4 && z < 6.4;
+
 const signTex = canvasTex(512, 128, (g, w, h) => {
   g.fillStyle = '#ff8c42'; g.fillRect(0, 0, w, h);
-  g.fillStyle = '#1d1b2f'; g.font = 'bold 72px Fredoka, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('СКЛАД №13', w / 2, h / 2 + 4);
+  g.fillStyle = '#1d1b2f'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  fitText(g, 'СКЛАД №13', w / 2, h / 2 + 4, w - 40, 72);
 });
 const sign = mesh(new THREE.BoxGeometry(5, 1.2, 0.2), [toon(0xff8c42), toon(0xff8c42), toon(0xff8c42), toon(0xff8c42), toon(0xffffff, { map: signTex }), toon(0xff8c42)]);
 sign.position.set(0, 4.7, 6.25); scene.add(sign);
@@ -491,8 +519,8 @@ function posterTex(title, sub, bg, fg, icon) {
     g.fillStyle = bg; g.fillRect(8, 8, w - 16, h - 16);
     g.fillStyle = fg; g.textAlign = 'center';
     g.font = '120px serif'; g.fillText(icon, w / 2, 160);
-    g.font = 'bold 34px Fredoka, sans-serif'; g.fillText(title, w / 2, 236);
-    g.font = '600 22px Fredoka, sans-serif'; g.fillText(sub, w / 2, 280);
+    fitText(g, title, w / 2, 236, w - 36, 34);
+    fitText(g, sub, w / 2, 280, w - 36, 22, '600');
   });
 }
 wallPlane(posterTex('НЕ БЕГАТЬ!', 'по складу', '#ffd23f', '#1d1b2f', '🏃'), -13.78, 2.2, -2.5, 1.2, 1.6, Math.PI / 2);
@@ -503,8 +531,8 @@ const dangerTex = canvasTex(512, 112, (g, w, h) => {
   g.fillStyle = '#1d1b2f';
   for (let i = -h; i < w + h; i += 40) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 20, 0); g.lineTo(i + 20 - h, h); g.lineTo(i - h, h); g.fill(); }
   g.fillStyle = '#ffd23f'; g.fillRect(12, 12, w - 24, h - 24);
-  g.fillStyle = '#b00000'; g.font = 'bold 50px Fredoka, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('⚠ ОСТОРОЖНО: УБОРЩИК', w / 2, h / 2 + 3);
+  g.fillStyle = '#b00000'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  fitText(g, '⚠ ОСТОРОЖНО: УБОРЩИК', w / 2, h / 2 + 3, w - 60, 50);
 });
 wallPlane(dangerTex, 5, 3.5, -6.78, 3.8, 0.83, 0);
 const stripeTex = canvasTex(256, 64, (g, w, h) => {
@@ -519,8 +547,8 @@ const arrowTex = canvasTex(128, 128, (g) => {
   g.beginPath(); g.moveTo(64, 8); g.lineTo(120, 66); g.lineTo(84, 66); g.lineTo(84, 120); g.lineTo(44, 120); g.lineTo(44, 66); g.lineTo(8, 66); g.closePath(); g.fill();
 });
 const paintTex = canvasTex(512, 96, (g, w, h) => {
-  g.fillStyle = 'rgba(255,255,255,0.92)'; g.font = 'bold 64px Fredoka, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('ЦЕННОСТИ ВНУТРИ', w / 2, h / 2 + 4);
+  g.fillStyle = 'rgba(255,255,255,0.92)'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  fitText(g, 'ЦЕННОСТИ ВНУТРИ', w / 2, h / 2 + 4, w - 40, 64);
 });
 decal(arrowTex, 0, 11.6, 1.4, 1.4);
 decal(paintTex, 0, 10.2, 4.2, 0.8, 0);
@@ -530,8 +558,8 @@ decal(arrowTex, 0, 4.2, 1.2, 1.2);
 // hanging lamps
 const lamps = [];
 function hangingLamp(x, z, flicker = false) {
-  const cord = mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 6), toon(0x1d1b2f), { outline: false });
-  cord.position.set(x, 3.9, z); scene.add(cord);
+  const cord = mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.5, 6), toon(0x1d1b2f), { outline: false });
+  cord.position.set(x, 3.75, z); scene.add(cord);
   const shade = mesh(new THREE.ConeGeometry(0.5, 0.4, 16, 1, true), toon(0x3a86c8, { side: THREE.DoubleSide }));
   shade.position.set(x, 3.3, z); scene.add(shade);
   const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfff1b8 });
@@ -546,7 +574,8 @@ const fenceMat = toon(0xb07a4a);
 function fence(x1, z1, x2, z2) {
   const len = Math.hypot(x2 - x1, z2 - z1), cx = (x1 + x2) / 2, cz = (z1 + z2) / 2;
   const alongX = Math.abs(x2 - x1) > Math.abs(z2 - z1);
-  staticBox(cx, 1.5, cz, alongX ? len : 0.3, 3, alongX ? 0.3 : len, 0, { visual: false });
+  // collider: w = X size, d = Z size. 1.0 thick (visual rails are ~0.12), 4 tall, 0.5 longer at each end -> no gaps at corners
+  staticBox(cx, 2, cz, alongX ? len + 1.0 : 1.0, 4, alongX ? 1.0 : len + 1.0, 0, { visual: false });
   const rail = mesh(new THREE.BoxGeometry(alongX ? len : 0.12, 0.15, alongX ? 0.12 : len), fenceMat, { outline: false });
   rail.position.set(cx, 0.9, cz); scene.add(rail);
   const r2 = rail.clone(); r2.position.y = 0.5; scene.add(r2);
@@ -559,6 +588,9 @@ function fence(x1, z1, x2, z2) {
 }
 fence(-30, -20, -30, 30); fence(30, -20, 30, 30); fence(-30, 30, -3.6, 30); fence(3.6, 30, 30, 30);
 fence(-30, -20, -14.2, -20); fence(14.2, -20, 30, -20);
+// invisible containment walls just outside the fences: nothing (player, bot, thrown crates) can leave the map
+[[-30.8, 5, 1, 52], [30.8, 5, 1, 52]].forEach(([x, z, w, d]) => staticBox(x, 6, z, w, 12, d, 0, { visual: false }));
+[[0, -20.8], [0, 30.8]].forEach(([x, z]) => staticBox(x, 6, z, 63.6, 12, 1, 0, { visual: false }));
 
 // trees & rocks
 const trees = [];
@@ -571,13 +603,13 @@ function tree(x, z, s = 1) {
   [[0, 2.6, 0, 1.4], [0.7, 2.2, 0.3, 1], [-0.6, 2.3, -0.3, 1.05], [0, 3.4, 0, 0.9]].forEach(([dx, dy, dz, r]) => {
     const l = mesh(new THREE.IcosahedronGeometry(r * s, 1), leafMat); l.position.set(dx * s, dy * s, dz * s); crown.add(l);
   });
-  staticBox(x, 1.5, z, 0.7 * s, 3, 0.7 * s, 0, { visual: false });
+  staticBox(x, 1.5, z, 0.9 * s, 3, 0.9 * s, 0, { visual: false, minThick: 1.1 * s });
   trees.push({ crown, ph: Math.random() * 6 });
 }
 [[-20, 10, 1.2], [22, 5, 1], [-24, -10, 1.3], [21, 24, 1.1], [-18, 25, 0.9], [25, -12, 1.2], [-25, 18, 1]].forEach(a => tree(...a));
 [[-10, 22], [12, 12], [-22, 2], [18, -16]].forEach(([x, z]) => {
   const r = mesh(new THREE.DodecahedronGeometry(0.8, 0), toon(0xa0a4b0)); r.position.set(x, 0.4, z); r.scale.y = 0.6; scene.add(r);
-  staticBox(x, 0.4, z, 1.2, 0.8, 1.2, 0, { visual: false });
+  staticBox(x, 0.45, z, 1.6, 0.9, 1.6, 0, { visual: false });
 });
 
 // shelves, tables, decor
@@ -627,7 +659,7 @@ const roadTex = canvasTex(64, 256, (g, w, h) => {
 roadTex.wrapS = roadTex.wrapT = THREE.RepeatWrapping; roadTex.repeat.set(1, 10);
 const road = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 80), toon(0xffffff, { map: roadTex }));
 road.rotation.x = -Math.PI / 2; road.position.set(0, 0.012, 59); road.receiveShadow = true; scene.add(road);
-staticBox(0, 1.5, 30, 7, 3, 0.3, 0, { visual: false });
+staticBox(0, 2, 30, 7, 4, 0.3, 0, { visual: false, minThick: 1 });
 [-3.6, 3.6].forEach(x => { const p = mesh(new THREE.BoxGeometry(0.4, 2, 0.4), toon(0xff8c42)); p.position.set(x, 1, 30); scene.add(p); });
 
 const truckBody = toon(0xffffff), truckRed = toon(0xff5a5a), black = toon(0x2a2a35);
@@ -657,9 +689,10 @@ const logoTex = canvasTex(256, 128, (g, w, h) => {
   const lp = new THREE.Mesh(new THREE.PlaneGeometry(3, 1.5), toon(0xffffff, { map: logoTex }));
   lp.position.set(x, 1.9, 23); lp.rotation.y = i ? Math.PI / 2 : -Math.PI / 2; truckShell.add(lp);
 });
-const truckBodies = [[0, 1.75, 23, 3.6, 2.7, 4], [0, 1.3, 26.2, 3.4, 2.2, 2.2]].map(([x, y, z, w, h, d]) => {
+// colliders reach the ground, share the same flush side and overlap each other: no notch for the player to get wedged in
+const truckBodies = [[0, 1.55, 23, 3.6, 3.1, 4.0], [0, 1.2, 26.175, 3.6, 2.4, 2.55]].map(([x, y, z, w, h, d]) => {
   const b = new CANNON.Body({ mass: 0, material: objMat, shape: new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)) });
-  b.position.set(x, y, z); b.userData = { z }; world.addBody(b); return b;
+  b.position.set(x, y, z); b.userData = { z }; world.addBody(b); addColliderWire(truck, x, y, z, w, h, d); return b;
 });
 const TRUCK_START = 38;
 let truckBounce = 0;
@@ -842,7 +875,7 @@ function spawnItem(def, valuable) {
   body.position.set(...def.pos);
   world.addBody(body);
   const item = { name: def.name || '', value: def.value || 0, baseValue: def.value || 0, frag: def.frag || 0, breakable: !!def.breakable,
-    valuable, mesh: g, body, halfH, inZone: false, destroyed: false, grace: performance.now() + 1500, label: null, sndT: 0 };
+    valuable, mesh: g, body, halfH, inZone: false, isScored: false, destroyed: false, grace: performance.now() + 1500, label: null, sndT: 0 };
   g.traverse(o => { o.userData.item = item; });
   if (valuable) item.label = makeLabel(), drawLabel(item), labeled.push(item);
   body.addEventListener('collide', (e) => onItemHit(item, e));
@@ -998,10 +1031,10 @@ function holdForce(item, target, dt) {
 }
 
 // ---------- Player ----------
-const player = Object.assign(makeCharacter('player'), { hp: 100, stamina: 100, dead: false, holding: null, holdDist: 2.2, stepD: 0, airVy: 0, wasGrounded: true });
+const player = Object.assign(makeCharacter('player'), { hp: 100, stamina: 100, exhausted: false, dead: false, holding: null, holdDist: 2.2, stepD: 0, airVy: 0, wasGrounded: true });
 player.body.position.set(-0.9, 1.2, 20.3);
 let yaw = 0, pitch = -0.25;
-const CAM_DIST = 5;
+const CAM_DIST = 4.7, CAM_UP = 2.1, CAM_SIDE = 1.0;
 
 // ---------- Teammate bot ----------
 const bot = Object.assign(makeCharacter('bot'), { state: 'idle', target: null, holding: null, status: 'Бип: ждёт', cooldown: 0 });
@@ -1020,7 +1053,7 @@ bot.update = function (dt) {
     const d = steer(this, { x: 0, z: 16 }, 3.0, dt);
     if (d < 1.4) { this.holding = null; this.cooldown = 4; this.status = 'Бип: отдыхает'; say(this, 'Готово!', 1.6); }
   } else if (this.target) {
-    if (this.target.inZone || this.target === player.holding) { this.target = null; return; }
+    if (this.target.inZone || this.target.isScored || this.target === player.holding) { this.target = null; return; }
     const tp = this.target.body.position;
     this.status = 'Бип: идёт к «' + this.target.name + '»';
     const d = steer(this, tp, 3.6, dt);
@@ -1028,7 +1061,7 @@ bot.update = function (dt) {
   } else if (this.cooldown <= 0) {
     let best = null, bd = 1e9;
     for (const it of items) {
-      if (!it.valuable || it.inZone || it === player.holding) continue;
+      if (!it.valuable || it.inZone || it.isScored || it === player.holding) continue;
       const d = Math.hypot(it.body.position.x - p.x, it.body.position.z - p.z);
       if (d < bd) { bd = d; best = it; }
     }
@@ -1085,30 +1118,33 @@ enemy.update = function (dt) {
 };
 
 function damagePlayer(dmg, dir) {
-  player.hp -= dmg;
+  if (player.dead) return;
+  player.hp = Math.max(0, player.hp - dmg);
   const v = player.body.velocity; v.x = dir.x * 11; v.z = dir.z * 11; v.y = 6;
   player.holding = null; player.squash = 0.35;
   $('hurt').style.opacity = 1; setTimeout(() => $('hurt').style.opacity = 0, 250);
   popup('-' + dmg + ' HP', new THREE.Vector3(player.body.position.x, player.body.position.y + 2, player.body.position.z), '#ff5a5a', 1.2, 'popup big');
   SFX.hurt(); addShake(0.55);
-  if (player.hp <= 0 && !player.dead) { player.dead = true; $('death').style.display = 'block'; }
+  if (player.hp <= 0) { player.hp = 0; player.dead = true; player.holding = null; $('death').style.display = 'block'; }
 }
 
 // ---------- Input ----------
 const keys = {};
 let jumpPressed = false, gameState = 'menu', paused = false, noLock = false, dragging = false;
-let delivered = 0, endTime = 0, showDebug = false;
+let delivered = 0, endTime = 0, showDebug = false, pausedAt = 0;
+// seconds left in the round; frozen while the game is paused
+const roundLeft = () => Math.max(0, endTime - (paused ? pausedAt : performance.now())) / 1000;
 const settings = { sens: 1.4, invY: false };
 
 addEventListener('keydown', (e) => {
   keys[e.code] = true;
+  if ((e.code === 'F3' || e.key === 'F3') && !e.repeat) { e.preventDefault(); showDebug = !showDebug; $('dbgChk').checked = showDebug; return; }
   if (gameState === 'intro' && introT < HOP_T && (e.code === 'Space' || e.code === 'Enter')) introT = HOP_T - 0.01;
   if (gameState !== 'playing') return;
   if (e.code === 'Space' && !e.repeat) jumpPressed = true;
-  if (e.code === 'KeyE' && !e.repeat) toggleGrab();
+  if (e.code === 'KeyE' && !e.repeat && !player.dead) toggleGrab();
   if (e.code === 'KeyR' && player.dead) location.reload();
-  if (e.code === 'KeyT') tryExtract();
-  if (e.code === 'F3') { e.preventDefault(); showDebug = !showDebug; $('dbgChk').checked = showDebug; }
+  if (e.code === 'KeyT' && !player.dead) tryExtract();
 });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
 addEventListener('mousemove', (e) => {
@@ -1140,6 +1176,9 @@ document.addEventListener('pointerlockchange', () => {
 document.addEventListener('pointerlockerror', () => { noLock = true; });
 
 function setPaused(v) {
+  if (v === paused) return; // repeated calls must not move pausedAt / endTime
+  if (v) pausedAt = performance.now();
+  else endTime += performance.now() - pausedAt; // push the deadline by the pause length
   paused = v; $('pause').classList.toggle('hidden', !v);
 }
 $('startBtn').onclick = () => {
@@ -1181,7 +1220,7 @@ function updateIntro(dt) {
     const g = performance.now() + 1500; items.forEach(it => { it.grace = g; });
   }
   if (hopped) {
-    world.step(1 / 60, dt, 3);
+    world.step(PHYS_DT, dt, PHYS_SUB);
     [player, bot].forEach(ch => { const v = ch.body.velocity; if (ch.body.position.y < 0.6) { v.x *= 0.85; v.z *= 0.85; } });
   }
   if (introT >= BRIEF_T && gameState === 'intro') startPlaying();
@@ -1260,7 +1299,7 @@ function endGame(win) {
   gameState = 'ended'; document.exitPointerLock?.();
   (win ? SFX.win : SFX.lose)();
   $('endTitle').textContent = win ? 'ЗАКАЗ ВЫПОЛНЕН! 🚚' : 'ВРЕМЯ ВЫШЛО ⏰';
-  const left = Math.max(0, endTime - performance.now()) / 1000;
+  const left = roundLeft();
   const stars = win ? 1 + (brokenCount === 0 ? 1 : 0) + (bonusState.duck ? 1 : 0) : 0;
   $('endStars').innerHTML = [0, 1, 2].map(i => `<span class="${i < stars ? '' : 'off'}">⭐</span>`).join('');
   $('endStats').innerHTML = `Доставлено: <b>$${delivered}</b> из $${QUOTA}<br>Разбито предметов: <b>${brokenCount}</b><br>Золотая утка: <b>${bonusState.duck ? 'вывезена' : 'осталась на складе'}</b><br>Осталось времени: <b>${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}</b>`;
@@ -1270,20 +1309,29 @@ function endGame(win) {
 // ---------- Update ----------
 function updatePlayer(dt) {
   const f = { x: -Math.sin(yaw), z: -Math.cos(yaw) }, r = { x: Math.cos(yaw), z: -Math.sin(yaw) };
-  const ix = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), iz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+  const alive = !player.dead;
+  const ix = alive ? (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) : 0, iz = alive ? (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) : 0;
   let mx = f.x * iz + r.x * ix, mz = f.z * iz + r.z * ix; const ml = Math.hypot(mx, mz);
   if (ml > 0) { mx /= ml; mz /= ml; }
   const moving = ml > 0;
-  const sprinting = keys.ShiftLeft && moving && player.stamina > 0;
-  if (sprinting && iz !== 0) player.stamina = Math.max(0, player.stamina - 28 * dt);
-  else if (!sprinting) player.stamina = Math.min(100, player.stamina + 16 * dt);
-  if (player.stamina <= 0) once('stamina', 'Выдохся! Отпусти <kbd>Shift</kbd>, чтобы отдышаться');
+  // sprint drains stamina in any direction; at 0 you are exhausted and can't sprint until stamina recovers to 25
+  if (player.exhausted && player.stamina >= 25) player.exhausted = false;
+  const sprinting = (keys.ShiftLeft || keys.ShiftRight) && moving && !player.exhausted && player.stamina > 0;
+  if (sprinting) {
+    player.stamina = Math.max(0, player.stamina - 28 * dt);
+    if (player.stamina <= 0) player.exhausted = true;
+  } else player.stamina = Math.min(100, player.stamina + 16 * dt);
+  if (player.exhausted) once('stamina', 'Выдохся! Отпусти <kbd>Shift</kbd>, чтобы отдышаться');
   player.sprinting = sprinting;
   const speed = sprinting ? 8.5 : 5;
   const grounded = isGrounded(player.body, player.holding?.body);
   const v = player.body.velocity, k = Math.min(1, (grounded ? 12 : 3.5) * dt);
   v.x += (mx * speed - v.x) * k; v.z += (mz * speed - v.z) * k;
-  if (jumpPressed && grounded) { v.y = 8; player.squash = -0.3; SFX.jump(); }
+  if (jumpPressed && grounded && alive) {
+    v.y = 8; player.squash = -0.3; SFX.jump();
+    player.stamina = Math.max(0, player.stamina - 8); // a jump costs stamina too
+    if (player.stamina <= 0) player.exhausted = true;
+  }
   jumpPressed = false;
   // landing
   const p = player.body.position;
@@ -1381,7 +1429,7 @@ const ZONE_C = { x: 0, z: 16 };
 function nearestValuable(p) {
   let best = null, bd = 1e9;
   for (const it of items) {
-    if (!it.valuable || it.inZone) continue;
+    if (!it.valuable || it.inZone || it.isScored) continue;
     const d = Math.hypot(it.body.position.x - p.x, it.body.position.z - p.z);
     if (d < bd) { bd = d; best = it; }
   }
@@ -1467,12 +1515,22 @@ function updateQuests() {
   $('qbarFill').style.transform = `scaleX(${Math.max(0, Math.min(1, delivered / QUOTA))})`;
 }
 
+// cannon-es has no CCD, so as a failsafe against tunnelling: cap character speed and keep characters inside the map
+function guardCharacter(ch) {
+  const b = ch.body, p = b.position, v = b.velocity;
+  const hs = Math.hypot(v.x, v.z);
+  if (hs > 16) { v.x *= 16 / hs; v.z *= 16 / hs; }
+  if (v.y < -30) v.y = -30;
+  if (p.x < -29.3) { p.x = -29.3; if (v.x < 0) v.x = 0; } else if (p.x > 29.3) { p.x = 29.3; if (v.x > 0) v.x = 0; }
+  if (p.z < -19.5) { p.z = -19.5; if (v.z < 0) v.z = 0; } else if (p.z > 29.3) { p.z = 29.3; if (v.z > 0) v.z = 0; }
+}
 function updateZone() {
   for (const it of items) {
     if (!it.valuable) continue;
     const p = it.body.position;
     const inZ = p.x > ZONE.x1 && p.x < ZONE.x2 && p.z > ZONE.z1 && p.z < ZONE.z2 && p.y < 4;
-    if (inZ && !it.inZone) {
+    if (inZ && !it.inZone && !it.isScored) {
+      it.isScored = true; // an item counts towards the quota only once
       delivered += it.value;
       if (it.touchedByPlayer) tut.playerDelivered = true;
       const pos = it.mesh.position.clone().add(new THREE.Vector3(0, 0.8, 0));
@@ -1572,13 +1630,14 @@ function frame(dt) {
     updatePlayer(dt);
     try { bot.update(dt); } catch (e) { if (!botError) console.error('[BotAI] update failed:', e); botError = true; console.error('[BotAI] tick error: ' + e.message); }
     enemy.update(dt);
-    world.step(1 / 60, dt, 3);
+    world.step(PHYS_DT, dt, PHYS_SUB);
+    [player, bot, enemy].forEach(guardCharacter);
     while (destroyQueue.length) destroyItem(destroyQueue.shift());
     updateZone();
     updateTutorial(dt);
   } else { marker.visible = false; beads.count = 0; $('tip').style.display = 'none'; }
   if (gameState === 'playing') {
-    const left = Math.max(0, endTime - now) / 1000;
+    const left = roundLeft();
     $('timerVal').textContent = Math.floor(left / 60) + ':' + String(Math.floor(left % 60)).padStart(2, '0');
     $('timer').classList.toggle('low', left < 30);
     const sec = Math.floor(left);
@@ -1601,7 +1660,7 @@ function frame(dt) {
   camFollow.x += (pp.x - camFollow.x) * kf; camFollow.z += (pp.z - camFollow.z) * kf;
   camFollow.y += (pp.y - camFollow.y) * (1 - Math.exp(-9 * dt));
   const rx = Math.cos(yaw), rz = -Math.sin(yaw);
-  camera.position.set(camFollow.x - d.x * CAM_DIST + rx * 0.6, camFollow.y + 1.3 - d.y * CAM_DIST, camFollow.z - d.z * CAM_DIST + rz * 0.6);
+  camera.position.set(camFollow.x - d.x * CAM_DIST + rx * CAM_SIDE, camFollow.y + CAM_UP - d.y * CAM_DIST, camFollow.z - d.z * CAM_DIST + rz * CAM_SIDE);
   tmpV.set(camera.position.x + d.x, camera.position.y + d.y, camera.position.z + d.z);
   if (gameState === 'menu' || gameState === 'intro') {
     cinematicCamera();
@@ -1610,7 +1669,7 @@ function frame(dt) {
     tmpV.lerpVectors(cineCam.look, tmpV, blend);
   } else {
     // keep the camera in front of walls
-    camPivot.set(camFollow.x, camFollow.y + 1.3, camFollow.z);
+    camPivot.set(camFollow.x, camFollow.y + CAM_UP, camFollow.z);
     camDir.subVectors(camera.position, camPivot); const full = camDir.length(); camDir.normalize();
     camRay.set(camPivot, camDir); camRay.far = full;
     const hit = camRay.intersectObjects(camBlockers, true)[0];
@@ -1626,6 +1685,7 @@ function frame(dt) {
   fov += (tfov - fov) * Math.min(1, 6 * dt);
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
   sky.position.copy(camera.position);
+  roofTop.visible = !(overWarehouse(camera.position.x, camera.position.z) || overWarehouse(pp.x, pp.z));
 
   // aim highlight & crosshair
   const aimed = gameState === 'playing' && !paused && !player.holding ? aimedItem() : null;
@@ -1701,6 +1761,7 @@ function updateHud() {
     }
   } else pr.style.display = 'none';
   const dbg = $('debug'); dbg.style.display = showDebug ? 'block' : 'none';
+  for (const wf of colliderWires) wf.visible = showDebug;
   if (showDebug) {
     const p = player.body.position, b = bot.body.position;
     dbg.textContent =
@@ -1711,10 +1772,11 @@ function updateHud() {
       `stamina: ${player.stamina.toFixed(1)}  holdDist: ${player.holdDist.toFixed(2)}\n` +
       `bot: ${b.x.toFixed(1)}, ${b.z.toFixed(1)}  tgt: ${bot.target ? bot.target.name : '-'}\n` +
       `enemy: ${enemy.state}\n` +
-      `items: ${items.filter(i => i.valuable).length}  bodies: ${world.bodies.length}`;
+      `items: ${items.filter(i => i.valuable).length}  bodies: ${world.bodies.length}  static colliders: ${staticColliders}`;
   }
 }
 
+console.info('[physics] static colliders:', staticColliders, ' bodies in world:', world.bodies.length);
 $('loading').textContent = 'Готово!';
 loop();
 </script>
